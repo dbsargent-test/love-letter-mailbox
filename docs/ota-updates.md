@@ -207,6 +207,13 @@ If the device is remote and you can't access serial, the firmware posts heartbea
 and OTA lifecycle telemetry to `POST /api/device/status`; the API stores the
 latest snapshot in `deviceStatus` and event history in `deviceEvents`.
 
+Check the active OTA release metadata and the latest installed device firmware
+without printing storage secrets:
+
+```powershell
+.\scripts\check-installed-firmware.ps1
+```
+
 ---
 
 ## Emergency Recovery

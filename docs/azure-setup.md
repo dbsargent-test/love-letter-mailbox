@@ -15,22 +15,72 @@
 | Table Storage | Table | `messages` | (in lovelettermlbx) |
 | Blob Container | Container | `photos` | (in lovelettermlbx) |
 | Blob Container | Container | `firmware` | (in lovelettermlbx) |
+| Key Vault | `Microsoft.KeyVault/vaults` | `kv-love-letter-mailbox` | West US 2 |
+
+## Production Secrets
+
+Production secret values are stored in the dedicated mailbox Key Vault
+`kv-love-letter-mailbox`. Do not commit secrets, paste them into documentation,
+or print them to logs.
+
+The current Static Web App uses managed Azure Functions on the Free SKU. Managed
+functions do not support direct Key Vault references for API app settings, so
+the runtime still reads normal Static Web App settings such as
+`process.env.STORAGE_ACCOUNT_KEY`. Treat Key Vault as the source of record and
+sync those settings from the vault when provisioning or rotating secrets.
+
+Current Key Vault secret names:
+
+| Static Web App setting | Key Vault secret |
+|------------------------|------------------|
+| `STORAGE_ACCOUNT_NAME` | `storage-account-name` |
+| `STORAGE_ACCOUNT_KEY` | `storage-account-key` |
+| `JWT_SECRET` | `jwt-secret` |
+| `ACS_ENDPOINT` | `acs-endpoint` |
+| `ACS_KEY` | `acs-key` |
+| `CONTENT_SAFETY_ENDPOINT` | `content-safety-endpoint` |
+| `CONTENT_SAFETY_KEY` | `content-safety-key` |
+
+List secret metadata without values:
+
+```powershell
+.\scripts\list-keyvault-secrets.ps1
+```
+
+Sync production app settings from Key Vault without printing values:
+
+```powershell
+.\scripts\sync-app-settings-from-keyvault.ps1
+```
+
+Run local maintenance scripts with process-local environment variables loaded
+from Key Vault and cleared afterward:
+
+```powershell
+.\scripts\invoke-with-keyvault-env.ps1 -- node scripts\seed-users.js
+
+.\scripts\invoke-with-keyvault-env.ps1 -- `
+  node scripts\provision-device-key.js recipient mailbox-recipient "<iana-time-zone>"
+```
+
+Device keys are intentionally not recoverable in plaintext. The provisioning
+script prints a new device key once and stores only its SHA-256 hash in Azure
+Table Storage.
 
 ### Seed Paired Users
 
-The seed script has no default identities or passwords. Configure both paired
-accounts explicitly:
+The seed script has no default identities or passwords. Prefer loading storage
+credentials from Key Vault, then pass the paired account identities/passwords as
+temporary process environment variables:
 
 ```powershell
-$env:STORAGE_ACCOUNT_NAME = "<storage-account-name>"
-$env:STORAGE_ACCOUNT_KEY = "<storage-account-key>"
 $env:MAILBOX_USER_A = "sender"
 $env:MAILBOX_USER_A_DISPLAY_NAME = "Sender"
 $env:MAILBOX_USER_A_PASSWORD = "<strong-password>"
 $env:MAILBOX_USER_B = "recipient"
 $env:MAILBOX_USER_B_DISPLAY_NAME = "Recipient"
 $env:MAILBOX_USER_B_PASSWORD = "<strong-password>"
-node scripts\seed-users.js
+.\scripts\invoke-with-keyvault-env.ps1 -- node scripts\seed-users.js
 ```
 
 Set `ADMIN_USERNAME` in the Static Web App configuration if moderation
@@ -43,9 +93,8 @@ mailbox with a unique key whose SHA-256 hash is stored in the `devicekeys`
 table:
 
 ```powershell
-$env:STORAGE_ACCOUNT_NAME = "<storage-account-name>"
-$env:STORAGE_ACCOUNT_KEY = "<storage-account-key>"
-node scripts/provision-device-key.js recipient mailbox-recipient "<iana-time-zone>"
+.\scripts\invoke-with-keyvault-env.ps1 -- `
+  node scripts\provision-device-key.js recipient mailbox-recipient "<iana-time-zone>"
 ```
 
 Copy the one-time plaintext key directly into the device's ignored
@@ -57,16 +106,16 @@ New uploads are normalized by the API to an aspect-ratio-preserving baseline
 JPEG within 216×160. Existing blobs can be assessed with the migration utility:
 
 ```powershell
-$env:STORAGE_ACCOUNT_NAME = "<storage-account-name>"
-$env:STORAGE_ACCOUNT_KEY = "<storage-account-key>"
-node web\api\scripts\migrate-message-photos.js
+.\scripts\invoke-with-keyvault-env.ps1 -- `
+  node web\api\scripts\migrate-message-photos.js
 ```
 
 Dry run is the default and makes no Azure changes. Review its ignored local
 manifest under `local/migrations/` before applying:
 
 ```powershell
-node web\api\scripts\migrate-message-photos.js --apply
+.\scripts\invoke-with-keyvault-env.ps1 -- `
+  node web\api\scripts\migrate-message-photos.js --apply
 ```
 
 Apply mode uploads an immutable `-device-v1.jpg` derivative and only then
@@ -149,7 +198,38 @@ az storage container create --name photos --account-name lovelettermlbx --accoun
 az storage container create --name firmware --account-name lovelettermlbx --account-key $key
 ```
 
-### 7. Create Static Web App
+### 7. Create Key Vault
+
+```powershell
+az keyvault create `
+  --name kv-love-letter-mailbox `
+  --resource-group love-letter-mailbox `
+  --location westus2 `
+  --retention-days 90
+```
+
+Grant the deployer least-privilege secret management access to this vault:
+
+```powershell
+$me = az ad signed-in-user show --query id -o tsv
+$scope = az keyvault show `
+  --name kv-love-letter-mailbox `
+  --resource-group love-letter-mailbox `
+  --query id `
+  -o tsv
+
+az role assignment create `
+  --assignee-object-id $me `
+  --assignee-principal-type User `
+  --role "Key Vault Secrets Officer" `
+  --scope $scope
+```
+
+Store production secrets in Key Vault, then use
+`scripts\sync-app-settings-from-keyvault.ps1` to apply them to the Static Web
+App.
+
+### 8. Create Static Web App
 
 ```powershell
 az staticwebapp create \
