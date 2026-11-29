@@ -4,6 +4,12 @@
 > This public project document intentionally excludes order numbers, delivery
 > addresses, phone numbers, and payment details.
 
+### November 28, 2026 — First V2 enclosure print
+
+The first white PLA enclosure body is printing with one left-side heart window. In separate unpowered fit tests, the H1 holder let the translucent lens slide freely, retained it with the key installed, and released it when the key was removed. Roof latch lane 30 also held and released cleanly. All five electronics mounts were checked; the Hall sensor holder had slight sideways play.
+
+The P1S body slice estimates 7 h 8 min and 238 g of white PLA, with no filament changes. The support toolpaths stayed clear of the tested heart and roof rail/key paths. This is not yet a print-tested enclosure release: support removal and operation of both keys in the full body still need physical verification.
+
 ## V2 Goal
 
 V2 moves the physical mailbox from the V1 read-and-chime prototype toward a
