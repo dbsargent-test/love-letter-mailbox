@@ -64,6 +64,8 @@ module.exports = async function (context, req) {
       return await handleUpdateEmail(context, req);
     } else if (route === "profile" && req.method === "GET") {
       return await handleGetProfile(context, req);
+    } else if (route === "diagnostics" && req.method === "GET") {
+      return await handleDiagnostics(context, req);
     } else {
       context.res = { status: 404, body: { error: "Not found" } };
     }
@@ -72,6 +74,55 @@ module.exports = async function (context, req) {
     context.res = { status: 500, body: { error: "Server error" } };
   }
 };
+
+async function handleDiagnostics(context, req) {
+  const headers = { "Cache-Control": "private, no-store", "Content-Type": "application/json" };
+  const owner = process.env.DIAGNOSTICS_USERNAME;
+  context.res = { status: 404, headers, body: { error: "Not found" } };
+  if (!owner || !extractToken(req) || req.headers["x-device-key"]) return;
+
+  try {
+    const user = await verifyUserSession(req, getUsersTable(), getRevokedTable());
+    if (!user || user.mustChangePw || user.username !== owner) return;
+    const body = await runtimeReport();
+    context.res = { status: 200, headers, body };
+  } catch (error) {
+    context.log.error("Diagnostics unavailable:", error.code || error.name);
+    context.res = { status: 503, headers, body: { error: "Service unavailable" } };
+  }
+}
+
+async function runtimeReport() {
+  const { createRequire } = require("node:module");
+  const { readFile } = require("node:fs/promises");
+  const path = require("node:path");
+  // Resolve from the consuming SDK, not a potentially different top-level copy.
+  const tables = createRequire(require.resolve("@azure/data-tables"));
+  const xml = createRequire(tables.resolve("@azure/core-xml"));
+  const parser = xml.resolve("fast-xml-parser");
+  const manifest = JSON.parse(await readFile(path.resolve(path.dirname(parser), "..", "package.json"), "utf8"));
+  if (manifest.name !== "fast-xml-parser" || !manifest.version) throw new Error("Unknown parser");
+  const sharp = require("sharp");
+  await sharp({ create: { width: 1, height: 1, channels: 3, background: "black" } }).png().toBuffer();
+
+  // Fingerprint the deployed API files, even when the SWA CLI supplies no commit ID.
+  const files = ["package.json", "package-lock.json", "shared/auth.js",
+    "shared/image-normalization.js", "shared/message-order.js"];
+  for (const name of ["auth", "contacts", "device", "device-status", "messages"]) {
+    files.push(`${name}/function.json`, `${name}/index.js`);
+  }
+  const hash = crypto.createHash("sha256");
+  for (const file of files) {
+    const bytes = await readFile(path.resolve(__dirname, "..", file));
+    hash.update(`${file}:${bytes.length}:`).update(bytes);
+  }
+  return {
+    apiBuildSha256: hash.digest("hex"),
+    node: process.version,
+    dependencies: { "fast-xml-parser": manifest.version, sharp: sharp.versions.sharp, libvips: sharp.versions.vips },
+    checks: { sessionStorage: "ok", imageEncoding: "ok" },
+  };
+}
 
 async function handleLogin(context, req) {
   const { username, password } = req.body || {};
