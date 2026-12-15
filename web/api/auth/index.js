@@ -1,5 +1,6 @@
 const { TableClient, AzureNamedKeyCredential } = require("@azure/data-tables");
 const bcrypt = require("bcryptjs");
+const crypto = require("crypto");
 const {
   createToken, verifyRequest, verifyUserSession, extractToken, revokeToken,
   checkRateLimit, recordAttempt, clearAttempts,
@@ -67,7 +68,7 @@ module.exports = async function (context, req) {
       context.res = { status: 404, body: { error: "Not found" } };
     }
   } catch (err) {
-    context.log.error("Auth error:", err);
+    context.log.error("Auth operation failed:", err.statusCode || err.name);
     context.res = { status: 500, body: { error: "Server error" } };
   }
 };
@@ -164,12 +165,16 @@ async function handleChangePassword(context, req) {
   userEntity.passwordHash = await bcrypt.hash(newPassword, BCRYPT_ROUNDS);
   userEntity.mustChangePassword = false;
   userEntity.sessionVersion = (Number(userEntity.sessionVersion) || 0) + 1;
-  await usersTable.updateEntity(userEntity, "Replace");
+  await usersTable.updateEntity(userEntity, "Replace", { etag: userEntity.etag });
 
   // Retain the individual blocklist entry as defense in depth.
   const currentToken = extractToken(req);
   try { await revokedTable.createTable(); } catch { /* exists */ }
-  await revokeToken(currentToken, revokedTable);
+  try {
+    await revokeToken(currentToken, revokedTable);
+  } catch {
+    context.log.warn("Password changed and sessions invalidated; secondary revocation record failed");
+  }
 
   await auditLog(audit, "password_changed", { username: user.username });
 
@@ -232,6 +237,10 @@ async function handleRegister(context, req) {
   }
 
   const cleanUsername = username.toLowerCase().trim();
+  if (cleanUsername === "system") {
+    context.res = { status: 409, body: { error: "Username unavailable" } };
+    return;
+  }
   if (!/^[a-z0-9_]{3,20}$/.test(cleanUsername)) {
     context.res = { status: 400, body: { error: "Username must be 3-20 characters, letters/numbers/underscore only" } };
     return;
@@ -327,7 +336,6 @@ async function handleForgotPassword(context, req) {
     return;
   }
 
-  const crypto = require("crypto");
   const code = crypto.randomInt(100000, 999999).toString();
   const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
 
@@ -337,6 +345,7 @@ async function handleForgotPassword(context, req) {
     partitionKey: "reset",
     rowKey: username.toLowerCase().trim(),
     code: await bcrypt.hash(code, 10),
+    recoveryVersion: userEntity.recoveryVersion || 0,
     expiresAt,
     attempts: 0
   }, "Replace");
@@ -398,10 +407,14 @@ async function handleResetPassword(context, req) {
 
   const usersTable = getUsersTable();
   const userEntity = await usersTable.getEntity("user", cleanUsername);
+  if ((resetEntity.recoveryVersion || 0) !== (userEntity.recoveryVersion || 0)) {
+    context.res = { status: 400, body: { error: "Request a new reset code" } };
+    return;
+  }
   userEntity.passwordHash = await bcrypt.hash(newPassword, BCRYPT_ROUNDS);
   userEntity.mustChangePassword = false;
   userEntity.sessionVersion = (Number(userEntity.sessionVersion) || 0) + 1;
-  await usersTable.updateEntity(userEntity, "Replace");
+  await usersTable.updateEntity(userEntity, "Replace", { etag: userEntity.etag });
   await resetTable.deleteEntity("reset", cleanUsername);
   await auditLog(audit, "password_reset_completed", { username: cleanUsername });
 
@@ -462,15 +475,55 @@ async function handleUpdateEmail(context, req) {
     return;
   }
 
-  const { email } = req.body || {};
-  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+  const { email, currentPassword, confirmationCode } = req.body || {};
+  if (typeof email !== "string" || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
     context.res = { status: 400, body: { error: "Valid email required" } };
     return;
   }
 
   const userEntity = await usersTable.getEntity("user", user.username);
-  userEntity.email = email.trim().toLowerCase();
-  await usersTable.updateEntity(userEntity, "Merge");
+  const limit = checkRateLimit(user.username, "recovery-change");
+  if (!limit.allowed) {
+    context.res = { status: 429, body: { error: limit.message } };
+    return;
+  }
+  if (typeof currentPassword !== "string" || !await bcrypt.compare(currentPassword, userEntity.passwordHash)) {
+    recordAttempt(user.username, "recovery-change");
+    context.res = { status: 401, body: { error: "Current password required" } };
+    return;
+  }
+  const address = email.trim().toLowerCase();
+  const digest = value => crypto.createHash("sha256").update(value).digest("hex");
+  const concurrency = { etag: userEntity.etag };
+  if (!confirmationCode) {
+    recordAttempt(user.username, "recovery-change");
+    const code = crypto.randomBytes(16).toString("hex");
+    await usersTable.updateEntity({ partitionKey: "user", rowKey: user.username,
+      pendingEmail: address, emailCodeHash: digest(code), emailCodeExpiry: Date.now() + 900000
+    }, "Merge", concurrency);
+    if (!await sendAccountEmail(address, "Confirm recovery email", `Enter this code in Mailbox settings within 15 minutes: ${code}`)) {
+      context.res = { status: 503, body: { error: "Confirmation email could not be sent" } };
+      return;
+    }
+    context.res = { status: 202, body: { message: "Confirmation required" } };
+    return;
+  }
+  if (typeof confirmationCode !== "string" || userEntity.pendingEmail !== address ||
+      !(userEntity.emailCodeExpiry > Date.now()) || userEntity.emailCodeHash !== digest(confirmationCode)) {
+    context.res = { status: 400, body: { error: "Invalid or expired email confirmation" } };
+    return;
+  }
+  const previous = userEntity.email;
+  userEntity.email = address;
+  userEntity.recoveryVersion = (userEntity.recoveryVersion || 0) + 1;
+  delete userEntity.pendingEmail;
+  delete userEntity.emailCodeHash;
+  delete userEntity.emailCodeExpiry;
+  await usersTable.updateEntity(userEntity, "Replace", concurrency);
+  if (previous && previous !== address && !await sendAccountEmail(previous, "Recovery email changed",
+      "The recovery address on your Mailbox account was changed. If this was unexpected, contact the mailbox administrator.")) {
+    context.log.warn("Previous recovery address notification failed");
+  }
 
   const audit = getAuditTable();
   await auditLog(audit, "email_updated", { username: user.username });
@@ -480,6 +533,19 @@ async function handleUpdateEmail(context, req) {
     headers: { "Content-Type": "application/json" },
     body: { message: "Email updated", email: userEntity.email }
   };
+}
+
+async function sendAccountEmail(address, subject, plainText) {
+  if (!process.env.ACS_ENDPOINT || !process.env.ACS_KEY) return false;
+  try {
+    const { EmailClient } = require("@azure/communication-email");
+    const client = new EmailClient(`endpoint=${process.env.ACS_ENDPOINT};accesskey=${process.env.ACS_KEY}`);
+    const poller = await client.beginSend({ senderAddress: process.env.ACS_FROM_EMAIL || "DoNotReply@lovelettermail.com",
+      recipients: { to: [{ address }] }, content: { subject, plainText } });
+    return (await poller.pollUntilDone()).status === "Succeeded";
+  } catch {
+    return false;
+  }
 }
 
 async function handleGetProfile(context, req) {

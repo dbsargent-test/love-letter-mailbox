@@ -10,11 +10,11 @@ $packagePath = Join-Path $PSScriptRoot "..\..\web\api\package.json"
 $package = Get-Content -LiteralPath $packagePath -Raw | ConvertFrom-Json
 $prepare = $package.scripts.'prepare:swa'
 
-if ($prepare -notmatch '@img/sharp-linux-x64@0\.35\.4') {
+if ($prepare -notmatch '@img/sharp-linux-x64@0\.35\.5') {
   throw "prepare:swa must install the Sharp Linux x64 runtime."
 }
 
-if ($prepare -notmatch '@img/sharp-libvips-linux-x64@1\.3\.3') {
+if ($prepare -notmatch '@img/sharp-libvips-linux-x64@1\.3\.4') {
   throw "prepare:swa must install the libvips Linux x64 runtime."
 }
 
