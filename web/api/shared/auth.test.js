@@ -38,13 +38,16 @@ test("diagnostics only reports installed dependencies to the configured active u
     if (partition === "revoked" && !revoked) throw Object.assign(new Error("missing"), { statusCode: 404 });
     return { rowKey: key, mustChangePassword };
   });
-  async function get(headers) {
+  async function get(headers, action = "diagnostics") {
     const context = { log: { error() {} } };
-    await handler(context, { headers, params: { action: "diagnostics" }, method: "GET" });
+    await handler(context, { headers, params: { action }, method: "GET" });
     assert.match(context.res.headers["Cache-Control"], /no-store/);
     return context.res;
   }
   const operator = { "x-auth-token": createToken({ username: "operator" }) };
+  const ordinary = { "x-auth-token": createToken({ username: "ordinary" }) };
+  assert.equal((await get(operator, "profile")).body.canViewDiagnostics, true);
+  assert.equal((await get(ordinary, "profile")).body.canViewDiagnostics, false);
   const hidden = await get({});
   assert.equal(hidden.status, 404);
   assert.deepEqual(hidden.body, { error: "Not found" });
@@ -53,12 +56,14 @@ test("diagnostics only reports installed dependencies to the configured active u
     assert.deepEqual(await get(headers), hidden);
   }
   delete process.env.MAILBOX_DIAG_OWNER;
+  assert.equal((await get(operator, "profile")).body.canViewDiagnostics, false);
   assert.deepEqual(await get(operator), hidden);
   process.env.MAILBOX_DIAG_OWNER = "operator";
   revoked = true;
   assert.deepEqual(await get(operator), hidden);
   revoked = false;
   mustChangePassword = true;
+  assert.equal((await get(operator, "profile")).body.canViewDiagnostics, false);
   assert.deepEqual(await get(operator), hidden);
   mustChangePassword = false;
   const { status, body } = await get(operator);

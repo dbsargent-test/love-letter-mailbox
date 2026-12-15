@@ -75,6 +75,11 @@ module.exports = async function (context, req) {
   }
 };
 
+function canViewDiagnostics(user) {
+  return Boolean(user && !user.mustChangePw && user.username &&
+    user.username === process.env.MAILBOX_DIAG_OWNER);
+}
+
 async function handleDiagnostics(context, req) {
   const headers = { "Cache-Control": "private, no-store", "Content-Type": "application/json" };
   const owner = process.env.MAILBOX_DIAG_OWNER;
@@ -83,7 +88,7 @@ async function handleDiagnostics(context, req) {
 
   try {
     const user = await verifyUserSession(req, getUsersTable(), getRevokedTable());
-    if (!user || user.mustChangePw || user.username !== owner) return;
+    if (!canViewDiagnostics(user)) return;
     const body = await runtimeReport();
     context.res = { status: 200, headers, body };
   } catch (error) {
@@ -610,8 +615,11 @@ async function handleGetProfile(context, req) {
     const entity = await usersTable.getEntity("user", user.username);
     context.res = {
       status: 200,
-      headers: { "Content-Type": "application/json" },
-      body: { email: entity.email || "", displayName: entity.displayName || "" }
+      headers: { "Content-Type": "application/json", "Cache-Control": "private, no-store" },
+      body: {
+        email: entity.email || "", displayName: entity.displayName || "",
+        canViewDiagnostics: !req.headers["x-device-key"] && canViewDiagnostics(user)
+      }
     };
   } catch {
     context.res = { status: 404, body: { error: "User not found" } };
