@@ -77,7 +77,7 @@ module.exports = async function (context, req) {
 
 async function handleDiagnostics(context, req) {
   const headers = { "Cache-Control": "private, no-store", "Content-Type": "application/json" };
-  const owner = process.env.DIAGNOSTICS_USERNAME;
+  const owner = process.env.MAILBOX_DIAG_OWNER;
   context.res = { status: 404, headers, body: { error: "Not found" } };
   if (!owner || !extractToken(req) || req.headers["x-device-key"]) return;
 
