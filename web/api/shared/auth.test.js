@@ -20,6 +20,61 @@ function requestWithToken(token, extra = {}) {
   };
 }
 
+test("diagnostics only reports installed dependencies to the configured active user", async t => {
+  const { TableClient } = require("@azure/data-tables");
+  const handler = require("../auth");
+  const config = { STORAGE_ACCOUNT_NAME: "unit", STORAGE_ACCOUNT_KEY: "dGVzdA==",
+    DIAGNOSTICS_USERNAME: "operator" };
+  for (const [key, value] of Object.entries(config)) {
+    const original = process.env[key];
+    process.env[key] = value;
+    t.after(() => { if (original === undefined) delete process.env[key]; else process.env[key] = original; });
+  }
+  let revoked = false;
+  let mustChangePassword = false;
+  let offline = false;
+  t.mock.method(TableClient.prototype, "getEntity", async (partition, key) => {
+    if (offline) throw new Error("private storage details");
+    if (partition === "revoked" && !revoked) throw Object.assign(new Error("missing"), { statusCode: 404 });
+    return { rowKey: key, mustChangePassword };
+  });
+  async function get(headers) {
+    const context = { log: { error() {} } };
+    await handler(context, { headers, params: { action: "diagnostics" }, method: "GET" });
+    assert.match(context.res.headers["Cache-Control"], /no-store/);
+    return context.res;
+  }
+  const operator = { "x-auth-token": createToken({ username: "operator" }) };
+  const hidden = await get({});
+  assert.equal(hidden.status, 404);
+  assert.deepEqual(hidden.body, { error: "Not found" });
+  for (const headers of [{ "x-device-key": "unit" }, { "x-auth-token": "invalid" },
+    { "x-auth-token": createToken({ username: "ordinary" }) }]) {
+    assert.deepEqual(await get(headers), hidden);
+  }
+  delete process.env.DIAGNOSTICS_USERNAME;
+  assert.deepEqual(await get(operator), hidden);
+  process.env.DIAGNOSTICS_USERNAME = "operator";
+  revoked = true;
+  assert.deepEqual(await get(operator), hidden);
+  revoked = false;
+  mustChangePassword = true;
+  assert.deepEqual(await get(operator), hidden);
+  mustChangePassword = false;
+  const { status, body } = await get(operator);
+  assert.equal(status, 200);
+  assert.match(body.apiBuildSha256, /^[a-f0-9]{64}$/);
+  assert.deepEqual(body.dependencies, {
+    "fast-xml-parser": require("../package-lock.json").packages["node_modules/fast-xml-parser"].version,
+    sharp: require("sharp").versions.sharp, libvips: require("sharp").versions.vips,
+  });
+  assert.deepEqual(body.checks, { sessionStorage: "ok", imageEncoding: "ok" });
+  offline = true;
+  const failed = await get(operator);
+  assert.equal(failed.status, 503);
+  assert.deepEqual(failed.body, { error: "Service unavailable" });
+});
+
 test("revocation does not acknowledge a failed storage write", async () => {
   const store = { upsertEntity: async () => { throw new Error("storage unavailable"); } };
   await assert.rejects(revokeToken(createToken({ username: "testuser" }), store), /storage unavailable/);
