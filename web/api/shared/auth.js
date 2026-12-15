@@ -60,7 +60,7 @@ async function isTokenRevoked(token, tableClient) {
 
 async function verifyUserSession(req, usersTable, revokedTable) {
   const tokenUser = verifyRequest(req);
-  if (!tokenUser) return null;
+  if (!tokenUser || typeof tokenUser.username !== "string" || !tokenUser.username || tokenUser.username === "system") return null;
 
   const token = extractToken(req);
   if (await isTokenRevoked(token, revokedTable)) return null;
@@ -91,18 +91,16 @@ async function verifyUserSession(req, usersTable, revokedTable) {
 async function revokeToken(token, tableClient) {
   if (!token) return;
   const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
-  try {
-    const decoded = jwt.decode(token);
-    const expiresAt = decoded && decoded.exp
-      ? new Date(decoded.exp * 1000).toISOString()
-      : new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
-    await tableClient.upsertEntity({
-      partitionKey: "revoked",
-      rowKey: tokenHash,
-      revokedAt: new Date().toISOString(),
-      expiresAt
-    }, "Replace");
-  } catch { /* best effort */ }
+  const decoded = jwt.decode(token);
+  const expiresAt = decoded && decoded.exp
+    ? new Date(decoded.exp * 1000).toISOString()
+    : new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+  await tableClient.upsertEntity({
+    partitionKey: "revoked",
+    rowKey: tokenHash,
+    revokedAt: new Date().toISOString(),
+    expiresAt
+  }, "Replace");
 }
 
 // Device API keys verified against Table Storage (scalable, not hardcoded)
@@ -113,6 +111,7 @@ async function verifyDeviceKey(req, tableClient) {
     // Hash the key and look it up in the devicekeys table
     const keyHash = crypto.createHash("sha256").update(key).digest("hex");
     const entity = await tableClient.getEntity("devicekey", keyHash);
+    if (typeof entity.mailbox !== "string" || !entity.mailbox) return null;
     return {
       mailbox: entity.mailbox,
       isDevice: true,

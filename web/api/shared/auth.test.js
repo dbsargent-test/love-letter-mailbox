@@ -7,6 +7,7 @@ process.env.JWT_SECRET = "test-only-secret-that-is-long-enough";
 const {
   createToken,
   isTokenRevoked,
+  revokeToken,
   sanitizeDisplayName,
   verifyDeviceKey,
   verifyUserSession,
@@ -18,6 +19,63 @@ function requestWithToken(token, extra = {}) {
     query: extra.query || {},
   };
 }
+
+test("revocation does not acknowledge a failed storage write", async () => {
+  const store = { upsertEntity: async () => { throw new Error("storage unavailable"); } };
+  await assert.rejects(revokeToken(createToken({ username: "testuser" }), store), /storage unavailable/);
+});
+
+test("a service identity cannot be used as a web session", async () => {
+  assert.equal(await verifyUserSession(requestWithToken(createToken({ username: "system" }))), null);
+});
+
+test("recovery address stays unchanged until password and emailed code are verified", async t => {
+  const { TableClient } = require("@azure/data-tables");
+  const { EmailClient } = require("@azure/communication-email");
+  const bcrypt = require("bcryptjs");
+  const handler = require("../auth");
+  t.mock.method(TableClient.prototype, "getEntity", async (partition) => {
+    if (partition === "revoked") throw Object.assign(new Error("not found"), { statusCode: 404 });
+    return { ...account };
+  });
+  let account = { partitionKey: "user", rowKey: "testuser", email: "old@example.invalid",
+    etag: "test-version", passwordHash: await bcrypt.hash("test password", 4) };
+  t.mock.method(TableClient.prototype, "updateEntity", async (entity, mode, options) => {
+    assert.equal(options.etag, account.etag);
+    account = mode === "Merge" ? { ...account, ...entity } : { ...entity };
+  });
+  t.mock.method(TableClient.prototype, "upsertEntity", async () => {});
+  const mail = [];
+  t.mock.method(EmailClient.prototype, "beginSend", async message => {
+    mail.push(message);
+    return { pollUntilDone: async () => ({ status: "Succeeded" }) };
+  });
+  const config = { STORAGE_ACCOUNT_NAME: "unit", STORAGE_ACCOUNT_KEY: "dGVzdA==",
+    ACS_ENDPOINT: "https://unit.example.invalid", ACS_KEY: "dGVzdA==" };
+  for (const [key, value] of Object.entries(config)) {
+    const original = process.env[key];
+    process.env[key] = value;
+    t.after(() => { if (original === undefined) delete process.env[key]; else process.env[key] = original; });
+  }
+  const req = requestWithToken(createToken({ username: account.rowKey }));
+  Object.assign(req, { method: "POST", params: { action: "update-email" },
+    body: { email: "new@example.invalid" } });
+  const context = { log: { error: assert.fail, warn: assert.fail } };
+  await handler(context, req);
+  assert.equal(context.res.status, 401);
+  req.body.currentPassword = "test password";
+  await handler(context, req);
+  assert.equal(context.res.status, 202);
+  assert.equal(account.email, "old@example.invalid");
+  assert.equal(mail[0].recipients.to[0].address, req.body.email);
+  req.body.confirmationCode = mail[0].content.plainText.match(/\b[a-f0-9]{32}\b/)[0];
+  await handler(context, req);
+  assert.equal(context.res.status, 200);
+  assert.equal(account.email, req.body.email);
+  assert.equal(account.recoveryVersion, 1);
+  assert.equal(account.emailCodeHash, undefined);
+  assert.equal(mail[1].recipients.to[0].address, "old@example.invalid");
+});
 
 test("revocation lookup fails closed except for entity not found", async () => {
   const notFoundTable = {

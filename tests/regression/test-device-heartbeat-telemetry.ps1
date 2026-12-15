@@ -44,7 +44,7 @@ $endpointPatterns = @(
   'status_post_empty',
   'parsedFieldCount',
   'parseError',
-  'bodyPrefix',
+  'invalid_json',
   'requestBodyType',
   'function parseBody(req)',
   'req.rawBody',

@@ -92,6 +92,11 @@ module.exports = async function (context, req) {
 
   try {
     const messageId = req.params && req.params.id;
+    if (user.isDevice && !((req.method === "GET" && !messageId && req.query.view !== "sent") ||
+        (req.method === "PATCH" && messageId))) {
+      context.res = { status: 403, body: { error: "Device access is limited to receiving and acknowledging messages" } };
+      return;
+    }
     if (req.method === "GET" && !messageId) {
       return await getMessages(context, req, user);
     } else if (req.method === "POST" && !messageId) {
@@ -134,7 +139,7 @@ async function getMessages(context, req, user) {
 
   for await (const entity of tableClient.listEntities({ queryOptions: { filter } })) {
     // Skip messages hidden by sender from their sent view
-    if (viewSent && entity.deletedBySender) continue;
+    if (viewSent && (entity.deletedBySender || entity.sender === "system" || entity.authorType === "service")) continue;
 
     const sentTime = new Date(entity.timestamp_sent || entity.timestamp).getTime();
     const canUnsend = viewSent && (Date.now() - sentTime < 5 * 60 * 1000);
@@ -373,7 +378,7 @@ async function deleteMessage(context, req, user, messageId) {
     // UNSEND: actually remove from recipient's mailbox (only within 5 min)
     try {
       const entity = await tableClient.getEntity(targetMailbox, messageId);
-      if (entity.sender !== user.username) {
+      if (entity.authorType === "service" || entity.sender === "system" || entity.sender !== user.username) {
         context.res = { status: 403, body: { error: "Can only unsend your own messages" } };
         return;
       }
@@ -414,7 +419,7 @@ async function deleteMessage(context, req, user, messageId) {
   if (targetMailbox && isValidUsername(targetMailbox)) {
     try {
       const entity = await tableClient.getEntity(targetMailbox, messageId);
-      if (entity.sender !== user.username) {
+      if (entity.authorType === "service" || entity.sender === "system" || entity.sender !== user.username) {
         context.res = { status: 403, body: { error: "Not authorized" } };
         return;
       }
@@ -547,6 +552,7 @@ async function recordViolation(sender, messageId, contentType, categories, conte
         partitionKey: ADMIN_USERNAME,
         rowKey: alertId,
         sender: "system",
+        authorType: "service",
         text: `CONTENT VIOLATION: User @${sender} attempted to send a blocked ${contentType}. Categories: ${categoryDetails}. Total violations by this user: ${violationCount}. Message ID: ${messageId}`,
         read: false,
         timestamp_sent: new Date().toISOString()

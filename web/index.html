@@ -433,6 +433,10 @@
           <div class="form-group">
             <label data-i18n="email">Email</label>
             <input type="email" class="text-input" id="settingsEmail" data-i18n-ph="emailPH" placeholder="For password recovery" autocomplete="email">
+            <label for="emailPassword" data-i18n="currentPW">Current Password</label>
+            <input type="password" class="text-input" id="emailPassword" autocomplete="current-password">
+            <label for="emailCode" data-i18n="emailCodeLabel">Confirmation code (after requesting it)</label>
+            <input type="text" class="text-input" id="emailCode" autocomplete="one-time-code">
           </div>
           <button class="btn" id="saveEmailBtn" style="background:#667eea;color:white;padding:10px;font-size:14px" data-i18n="saveEmail">💾 Save Email</button>
           <div class="status" id="emailStatus" style="margin-bottom:8px"></div>
@@ -540,6 +544,8 @@
         signInLink: 'Sign in', sendMessage: 'Send a message', signOut: 'Sign out',
         settings: '⚙️ Settings', saveEmail: '💾 Save Email', emailSaved: '✅ Email saved!',
         currentPW: 'Current Password', newPW: 'New Password',
+        emailCodeLabel: 'Confirmation code (after requesting it)', emailCodeSent: 'Enter the code sent to the new address and your current password, then save again.',
+        logoutUnconfirmed: 'Signed out on this browser. Server session revocation could not be confirmed.',
         confirmNewPW: 'Confirm New Password', changePW: '🔒 Change Password',
         contacts: '👥 Contacts', searchUsers: 'Search users',
         searchPH: 'Username or name', sendTo: 'Send to',
@@ -607,6 +613,8 @@
         signInLink: 'Iniciar sesión', sendMessage: 'Enviar un mensaje', signOut: 'Cerrar sesión',
         settings: '⚙️ Configuración', saveEmail: '💾 Guardar Correo', emailSaved: '✅ ¡Correo guardado!',
         currentPW: 'Contraseña Actual', newPW: 'Nueva Contraseña',
+        emailCodeLabel: 'Código de confirmación (después de solicitarlo)', emailCodeSent: 'Introduce el código enviado al nuevo correo y tu contraseña actual y vuelve a guardar.',
+        logoutUnconfirmed: 'Sesión cerrada en este navegador. No se pudo confirmar la revocación en el servidor.',
         confirmNewPW: 'Confirmar Nueva Contraseña', changePW: '🔒 Cambiar Contraseña',
         contacts: '👥 Contactos', searchUsers: 'Buscar usuarios',
         searchPH: 'Usuario o nombre', sendTo: 'Enviar a',
@@ -767,11 +775,12 @@
     }
 
     async function logout() {
+      let revoked = true;
       // Revoke token server-side before clearing locally
       if (authToken) {
         try {
-          await fetch(`${API_BASE}/api/auth/logout`, { method: 'POST', headers: { 'x-auth-token': authToken } });
-        } catch { /* best effort */ }
+          revoked = (await fetch(`${API_BASE}/api/auth/logout`, { method: 'POST', headers: { 'x-auth-token': authToken } })).ok;
+        } catch { revoked = false; }
       }
       authToken = null;
       currentUser = null;
@@ -781,7 +790,10 @@
       document.getElementById('appScreen').classList.add('hidden');
       document.getElementById('loginUser').value = '';
       document.getElementById('loginPass').value = '';
-      document.getElementById('loginStatus').textContent = '';
+      document.getElementById('loginStatus').textContent = revoked ? '' : t('logoutUnconfirmed');
+      document.getElementById('loginStatus').className = revoked ? 'status' : 'status error';
+      document.getElementById('emailPassword').value = '';
+      document.getElementById('emailCode').value = '';
     }
 
     function showApp() {
@@ -1079,18 +1091,23 @@
     document.getElementById('saveEmailBtn').addEventListener('click', async () => {
       const email = document.getElementById('settingsEmail').value.trim();
       const status = document.getElementById('emailStatus');
-      if (!email) { status.textContent = t('allFieldsRequired'); status.className = 'status error'; return; }
+      const currentPassword = document.getElementById('emailPassword').value;
+      const confirmationCode = document.getElementById('emailCode').value.trim();
+      if (!email || !currentPassword) { status.textContent = t('allFieldsRequired'); status.className = 'status error'; return; }
       status.textContent = t('sending'); status.className = 'status sending';
       try {
         const res = await fetch(`${API_BASE}/api/auth/update-email`, {
           method: 'POST', headers: authHeaders(),
-          body: JSON.stringify({ email })
+          body: JSON.stringify({ email, currentPassword, confirmationCode })
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error);
-        status.textContent = t('emailSaved'); status.className = 'status success';
+        status.textContent = t(res.status === 202 ? 'emailCodeSent' : 'emailSaved'); status.className = 'status success';
+        document.getElementById('emailCode').value = '';
       } catch (err) {
         status.textContent = err.message; status.className = 'status error';
+      } finally {
+        document.getElementById('emailPassword').value = '';
       }
     });
 

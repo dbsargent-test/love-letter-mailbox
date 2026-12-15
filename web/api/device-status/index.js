@@ -123,14 +123,13 @@ function buildDiagnostics(req, body, parseInfo) {
     rawBodyLength: requestBodyLength(req && req.rawBody),
     parsedFieldCount: Object.keys(body).length,
     parseError: boundedString(parseInfo.error, 120),
-    bodyPrefix: boundedString(parseInfo.candidate, 160),
   };
 }
 
 function parseBody(req) {
   const body = req && req.body;
   if (body && typeof body === "object") {
-    return { body, info: { candidate: "", error: "" } };
+    return { body, info: { error: "" } };
   }
 
   const candidate =
@@ -142,19 +141,18 @@ function parseBody(req) {
           ? req.rawBody.toString("utf8")
           : "";
 
-  if (!candidate) return { body: {}, info: { candidate: "", error: "empty" } };
+  if (!candidate) return { body: {}, info: { error: "empty" } };
   try {
     const parsed = JSON.parse(candidate);
     return {
       body: parsed && typeof parsed === "object" ? parsed : {},
-      info: { candidate, error: "" },
+      info: { error: "" },
     };
-  } catch (error) {
+  } catch {
     return {
       body: {},
       info: {
-        candidate,
-        error: error && error.message ? error.message : "parse failed",
+        error: "invalid_json",
       },
     };
   }
