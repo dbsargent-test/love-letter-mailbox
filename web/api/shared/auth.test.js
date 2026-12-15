@@ -24,7 +24,7 @@ test("diagnostics only reports installed dependencies to the configured active u
   const { TableClient } = require("@azure/data-tables");
   const handler = require("../auth");
   const config = { STORAGE_ACCOUNT_NAME: "unit", STORAGE_ACCOUNT_KEY: "dGVzdA==",
-    DIAGNOSTICS_USERNAME: "operator" };
+    MAILBOX_DIAG_OWNER: "operator" };
   for (const [key, value] of Object.entries(config)) {
     const original = process.env[key];
     process.env[key] = value;
@@ -52,9 +52,9 @@ test("diagnostics only reports installed dependencies to the configured active u
     { "x-auth-token": createToken({ username: "ordinary" }) }]) {
     assert.deepEqual(await get(headers), hidden);
   }
-  delete process.env.DIAGNOSTICS_USERNAME;
+  delete process.env.MAILBOX_DIAG_OWNER;
   assert.deepEqual(await get(operator), hidden);
-  process.env.DIAGNOSTICS_USERNAME = "operator";
+  process.env.MAILBOX_DIAG_OWNER = "operator";
   revoked = true;
   assert.deepEqual(await get(operator), hidden);
   revoked = false;
